@@ -171,15 +171,42 @@ function linkify(text) {
 }
 
 /*
- * **Reactions are whatever emoji was picked, stored as the emoji itself.**
+ * **Reactions are whatever emoji was picked, stored as its code points.**
  *
  * Stream keeps a reaction as a `type` string and nothing else: it has no list
- * of emoji, no picker and no notion of what a type looks like. So the type is
- * the emoji character, which needs no lookup to draw. The handful of words
- * Stream's own mobile kits send (`like`, `love`, …) are drawn as the emoji
- * they mean, so a reaction made elsewhere still reads.
+ * of emoji and no picker. And it takes only letters, digits, `_`, `-` and `.`
+ * in that string — the emoji character itself is refused (`reaction.type is
+ * not valid`). So the type is the emoji's code points in hex, `u1f44d` for 👍,
+ * which turns back into the character with no lookup table. The variation
+ * selector stays: without it ❤️ comes back as a plain black ❤.
+ *
+ * The handful of words Stream's own mobile kits send (`like`, `love`, …) are
+ * drawn as the emoji they mean, so a reaction made elsewhere still reads.
  */
 const NAMED_REACTIONS = { like: '👍', love: '❤️', haha: '😂', wow: '😮', sad: '😢', angry: '😠' };
+
+function reactionType(emoji) {
+    if (/^[\w.-]+$/.test(emoji)) return emoji;
+
+    return `u${[...emoji]
+        .map((character) => character.codePointAt(0))
+        .map((point) => point.toString(16))
+        .join('-')}`;
+}
+
+function reactionEmoji(type) {
+    if (NAMED_REACTIONS[type]) return NAMED_REACTIONS[type];
+
+    if (/^u[0-9a-f]{2,6}(?:-[0-9a-f]{2,6})*$/.test(type)) {
+        try {
+            return String.fromCodePoint(...type.slice(1).split('-').map((hex) => parseInt(hex, 16)));
+        } catch {
+            /* Not code points after all: draw the word. */
+        }
+    }
+
+    return type;
+}
 
 /** The reactions under one message, in the order they first appeared. */
 function reactionsOf(message, me) {
@@ -192,7 +219,7 @@ function reactionsOf(message, me) {
         .filter(([, group]) => (group?.count ?? 0) > 0)
         .map(([type, group]) => ({
             type,
-            emoji: NAMED_REACTIONS[type] ?? type,
+            emoji: reactionEmoji(type),
             count: group.count,
             mine: mine.has(type),
             first: group.first_reaction_at ? new Date(group.first_reaction_at).getTime() : 0,
@@ -953,6 +980,8 @@ export function registerChat(Alpine) {
             const channel = this.raw(cid);
 
             if (!channel || !type) return;
+
+            type = reactionType(type);
 
             const mine = (this.messages[cid] ?? [])
                 .find((message) => message.id === messageId)
