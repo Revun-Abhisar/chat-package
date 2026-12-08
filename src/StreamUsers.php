@@ -147,6 +147,124 @@ final class StreamUsers
         $this->stream->post('users/'.Identity::forEmail($person->chatEmail()).'/deactivate');
     }
 
+    /**
+     * **Take out of Stream the people this portal no longer has.**
+     *
+     * A recruiter switched off here could not sign in to chat — the token is
+     * refused — but nothing ever told Stream, so they stayed in its user list
+     * and in every portal's directory indefinitely. This is that missing half,
+     * run at the end of the nightly sync.
+     *
+     * Three rules keep it from touching anybody it should not:
+     *
+     * - **Only people this portal holds** (`organisations.{ours}` set), and
+     *   only ones the directory itself recognises and calls inactive
+     *   (`find()` → `chatActive()` false). An id it cannot place — a hire, or
+     *   somebody another portal wrote — is left alone.
+     * - **This portal steps back first**: our `organisations` and `listed`
+     *   keys go false, which takes them out of our people without deciding
+     *   anything for anybody else.
+     * - **Deactivated only when no portal holds them any more.** Somebody who
+     *   left the recruitment side but still works for Royal York keeps their
+     *   account there. Never deleted: their messages stay where they were said.
+     *
+     * The opposite case is mended on the same pass: somebody active here whose
+     * Stream account was deactivated (they left and came back) is reactivated,
+     * or they could not connect at all.
+     *
+     * @param  array<string, true>  $keep  Stream ids of everybody still active here
+     * @return array{stepped_back: list<string>, deactivated: list<string>, reactivated: list<string>}
+     */
+    public function prune(array $keep, \Revun\Chat\Contracts\ParticipantDirectory $directory, bool $dryRun = false): array
+    {
+        $ours = (string) config('chat.organisation');
+        $done = ['stepped_back' => [], 'deactivated' => [], 'reactivated' => []];
+
+        foreach ($this->everybody() as $person) {
+            $id = (string) ($person['id'] ?? '');
+            $organisations = is_array($person['organisations'] ?? null) ? $person['organisations'] : [];
+            $label = (string) ($person['name'] ?? $id);
+
+            if ($id === '' || $id === 'system') {
+                continue;
+            }
+
+            if (isset($keep[$id])) {
+                if (filled($person['deactivated_at'] ?? null)) {
+                    $done['reactivated'][] = $label;
+                    $dryRun || $this->stream->post('users/'.$id.'/reactivate', ['restore_messages' => false]);
+                }
+
+                continue;
+            }
+
+            if (($organisations[$ours] ?? false) !== true || filled($person['deactivated_at'] ?? null)) {
+                continue;
+            }
+
+            $here = $directory->find($id);
+
+            if ($here === null || $here->chatActive()) {
+                continue;
+            }
+
+            $done['stepped_back'][] = $label;
+
+            if (! $dryRun) {
+                $this->stream->patch('users', ['users' => [['id' => $id, 'set' => [
+                    'organisations.'.$ours => false,
+                    'listed.'.$ours => false,
+                ]]]]);
+                Cache::forget('chat.synced.'.$id);
+            }
+
+            $elsewhere = collect($organisations)->except($ours)->contains(true);
+
+            if (! $elsewhere) {
+                $done['deactivated'][] = $label;
+                $dryRun || $this->stream->post('users/'.$id.'/deactivate', ['mark_messages_deleted' => false]);
+            }
+        }
+
+        return $done;
+    }
+
+    /**
+     * Every user Stream holds, deactivated ones included, a page at a time.
+     *
+     * @return \Generator<int, array<string, mixed>>
+     */
+    private function everybody(): \Generator
+    {
+        $offset = 0;
+
+        while (true) {
+            $answer = $this->stream->query('users', [
+                'filter_conditions' => ['id' => ['$ne' => 'system']],
+                'sort' => [['field' => 'created_at', 'direction' => 1]],
+                'limit' => self::PAGE,
+                'offset' => $offset,
+                'include_deactivated_users' => true,
+            ]);
+
+            if ($answer === null) {
+                throw new \RuntimeException('Stream would not list its users.');
+            }
+
+            $page = array_values((array) ($answer['users'] ?? []));
+
+            foreach ($page as $person) {
+                yield $person;
+            }
+
+            if (count($page) < self::PAGE) {
+                return;
+            }
+
+            $offset += count($page);
+        }
+    }
+
     public function reactivate(ChatParticipant $person): void
     {
         $this->stream->post('users/'.Identity::forEmail($person->chatEmail()).'/reactivate');

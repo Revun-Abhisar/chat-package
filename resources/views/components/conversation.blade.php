@@ -158,10 +158,45 @@
                                 </template>
                             </div>
                         </template>
+
+                        {{-- Reactions: an answer that is not a reply. Pressing
+                             one somebody already put there adds yours; pressing
+                             your own takes it off. Who reacted is on the hover. --}}
+                        <template x-if="message.reactions.length > 0">
+                            <div class="rc-reacts">
+                                <template x-for="reaction in message.reactions" :key="reaction.type">
+                                    <button
+                                        type="button"
+                                        class="rc-react"
+                                        :class="reaction.mine && 'rc-react--mine'"
+                                        :aria-pressed="reaction.mine ? 'true' : 'false'"
+                                        :title="reaction.who.join(', ')"
+                                        :disabled="! $store.chat.canReact(cid)"
+                                        @click="react(message, reaction.type)"
+                                    >
+                                        <span class="rc-react__emoji" x-text="reaction.emoji"></span>
+                                        <span x-text="reaction.count"></span>
+                                    </button>
+                                </template>
+
+                            </div>
+                        </template>
                     </div>
 
                     <template x-if="! message.deleted">
                         <div class="rc-msg__tools">
+                            <template x-if="$store.chat.canReact(cid)">
+                                <span class="rc-msg__reactTools">
+                                    <template x-for="emoji in quick" :key="emoji">
+                                        <button type="button" class="rc-icon-button rc-icon-button--sm rc-quick" @click="react(message, emoji)" :title="'{{ __('React with') }} ' + emoji" x-text="emoji"></button>
+                                    </template>
+
+                                    <button type="button" class="rc-icon-button rc-icon-button--sm" @click="pick($event, message)" title="{{ __('More emoji') }}">
+                                        <x-chat::icon name="plus" />
+                                    </button>
+                                </span>
+                            </template>
+
                             @if ($threads)
                             <button
                                 type="button"

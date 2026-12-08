@@ -170,6 +170,117 @@ function linkify(text) {
     });
 }
 
+/*
+ * **Reactions are whatever emoji was picked, stored as the emoji itself.**
+ *
+ * Stream keeps a reaction as a `type` string and nothing else: it has no list
+ * of emoji, no picker and no notion of what a type looks like. So the type is
+ * the emoji character, which needs no lookup to draw. The handful of words
+ * Stream's own mobile kits send (`like`, `love`, …) are drawn as the emoji
+ * they mean, so a reaction made elsewhere still reads.
+ */
+const NAMED_REACTIONS = { like: '👍', love: '❤️', haha: '😂', wow: '😮', sad: '😢', angry: '😠' };
+
+/** The reactions under one message, in the order they first appeared. */
+function reactionsOf(message, me) {
+    const groups = message.reaction_groups
+        ?? Object.fromEntries(Object.entries(message.reaction_counts ?? {}).map(([type, count]) => [type, { count }]));
+    const mine = new Set((message.own_reactions ?? []).map((reaction) => reaction.type));
+    const latest = message.latest_reactions ?? [];
+
+    return Object.entries(groups)
+        .filter(([, group]) => (group?.count ?? 0) > 0)
+        .map(([type, group]) => ({
+            type,
+            emoji: NAMED_REACTIONS[type] ?? type,
+            count: group.count,
+            mine: mine.has(type),
+            first: group.first_reaction_at ? new Date(group.first_reaction_at).getTime() : 0,
+            /* Who, for the hover. Stream sends the latest few, not everybody. */
+            who: latest
+                .filter((reaction) => reaction.type === type)
+                .map((reaction) => (reaction.user_id === me || reaction.user?.id === me
+                    ? 'You'
+                    : (reaction.user?.name ?? reaction.user_id ?? 'Someone')))
+                .slice(0, 10),
+        }))
+        .sort((a, b) => a.first - b.first);
+}
+
+/*
+ * **The full emoji picker, one for the page, loaded on first use.**
+ *
+ * `emoji-mart` and its data are a few hundred kilobytes, so they are fetched
+ * the first time somebody opens the picker rather than with every page —
+ * the same rule `stream-chat` itself follows. It belongs to the portal's
+ * `package.json`, like `stream-chat`, because the portal is what builds.
+ *
+ * It is laid over the page (`position: fixed` on `body`) rather than inside
+ * the conversation, because a chat box clips what overflows it.
+ */
+let openPicker = null;
+
+function closeEmojiPicker() {
+    openPicker?.();
+    openPicker = null;
+}
+
+async function pickEmoji(anchor, onPick) {
+    closeEmojiPicker();
+
+    const [{ Picker }, { default: data }] = await Promise.all([
+        import('emoji-mart'),
+        import('@emoji-mart/data'),
+    ]);
+
+    const holder = document.createElement('div');
+    holder.className = 'rc-picker';
+
+    const close = () => {
+        holder.remove();
+        document.removeEventListener('keydown', onKey, true);
+    };
+    const onKey = (event) => {
+        if (event.key === 'Escape') {
+            event.stopPropagation();
+            closeEmojiPicker();
+        }
+    };
+
+    holder.appendChild(new Picker({
+        data,
+        theme: 'light',
+        previewPosition: 'none',
+        skinTonePosition: 'search',
+        perLine: 8,
+        maxFrequentRows: 2,
+        autoFocus: true,
+        onEmojiSelect: (emoji) => {
+            closeEmojiPicker();
+            onPick(emoji.native);
+        },
+        onClickOutside: () => closeEmojiPicker(),
+    }));
+
+    document.body.appendChild(holder);
+    document.addEventListener('keydown', onKey, true);
+    openPicker = close;
+
+    /* Above the button where there is room, otherwise below; never off the
+       side of the window. Measured once it has drawn. */
+    requestAnimationFrame(() => {
+        const at = anchor.getBoundingClientRect();
+        const box = holder.getBoundingClientRect();
+        const gap = 6;
+        const top = at.top - box.height - gap >= 8 ? at.top - box.height - gap : Math.min(at.bottom + gap, window.innerHeight - box.height - 8);
+        const left = Math.min(Math.max(8, at.right - box.width), window.innerWidth - box.width - 8);
+
+        holder.style.top = `${Math.max(8, top)}px`;
+        holder.style.left = `${left}px`;
+        holder.style.visibility = 'visible';
+    });
+}
+
 function initialsOf(name) {
     return (name || '?')
         .split(/\s+/)
@@ -332,6 +443,7 @@ export function registerChat(Alpine) {
              * having read it is not a blue tick.
              */
             receipt: message.user?.id === me && channel ? receiptFor(channel, message, me) : null,
+            reactions: reactionsOf(message, me),
             userId: message.user?.id ?? null,
             /* The whole name, which is what the initials are taken from. */
             userName: message.user?.name ?? message.user?.id ?? 'Someone',
@@ -604,6 +716,144 @@ export function registerChat(Alpine) {
              * page somebody actually asked for has finished drawing.
              */
             whenIdle(() => Alpine.store('calls')?.ready?.().catch(() => {}));
+
+            this.economise();
+        },
+
+        /**
+         * **One connection per browser while nobody is looking, not one per tab.**
+         *
+         * Every tab of a portal used to hold its own socket to Stream for as
+         * long as it stayed open, so somebody with ten tabs was ten concurrent
+         * connections all day — and that is what the plan is billed on.
+         *
+         * Stream's own advice is `closeConnection()` when the app is in the
+         * background and `openConnection()` when it is back, and that is what
+         * happens here, with one rule on top so nothing is missed: **a hidden
+         * tab only lets go when another tab of the same portal is still
+         * connected** — one somebody is looking at, or, among the hidden ones,
+         * the oldest. So a message still makes a sound and a call still rings
+         * with every tab in the background, from exactly one of them.
+         *
+         * The tabs tell each other over `BroadcastChannel`. A browser without
+         * it keeps every tab connected, which is how it always was.
+         */
+        economise() {
+            const HIDDEN_FOR = 2 * 60 * 1000;
+            const STALE = 90 * 1000;
+            const me = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+            const peers = new Map();
+            const bus = typeof BroadcastChannel === 'function' ? new BroadcastChannel('revun-chat-connection') : null;
+            let connected = true;
+            let timer = null;
+
+            const visible = () => document.visibilityState === 'visible';
+            const say = (extra = {}) => bus?.postMessage({ id: me, visible: visible(), connected, at: Date.now(), ...extra });
+
+            /* Somebody else is holding the line: a visible tab, or an older hidden one. */
+            const covered = () => [...peers.values()].some((peer) => peer.connected
+                && Date.now() - peer.at < STALE
+                && (peer.visible || peer.id < me));
+
+            const rest = async () => {
+                timer = null;
+
+                const calls = Alpine.store('calls');
+
+                /* Never in the middle of a call somebody is on. */
+                if (visible() || !connected || !covered() || calls?.state) return;
+
+                connected = false;
+                say();
+                await client.closeConnection().catch(() => {});
+
+                /* The call client holds a socket of its own; it is rebuilt on the way back. */
+                if (calls?.client) {
+                    const video = calls.client;
+
+                    calls.client = null;
+                    calls.building = null;
+                    video.disconnectUser?.().catch?.(() => {});
+                }
+            };
+
+            const wake = async () => {
+                if (connected) return;
+
+                connected = true;
+                say();
+
+                try {
+                    await client.openConnection();
+                } catch {
+                    /* The client retries on its own from here. */
+                }
+
+                /* What arrived while this tab was not listening. */
+                channels.forEach((channel) => this.hold(channel));
+                await this.syncUnread();
+                this.refresh();
+
+                whenIdle(() => Alpine.store('calls')?.ready?.().catch(() => {}));
+            };
+
+            const later = () => {
+                clearTimeout(timer);
+                timer = visible() ? null : setTimeout(rest, HIDDEN_FOR);
+            };
+
+            if (bus) {
+                bus.onmessage = ({ data }) => {
+                    if (!data?.id || data.id === me) return;
+
+                    if (data.bye) {
+                        peers.delete(data.id);
+                    } else {
+                        peers.set(data.id, data);
+                    }
+
+                    if (data.ask) say();
+
+                    /* The tab that was holding the line has gone: take it back. */
+                    if (!connected && !covered()) wake();
+                };
+            }
+
+            document.addEventListener('visibilitychange', () => {
+                say();
+
+                if (visible()) {
+                    clearTimeout(timer);
+                    timer = null;
+                    wake();
+                } else {
+                    later();
+                }
+            });
+
+            setInterval(() => {
+                say();
+
+                if (!connected && !covered()) wake();
+                else if (connected && !visible() && !timer) later();
+            }, 30 * 1000);
+
+            /* Let go straight away when the page goes, rather than when Stream notices. */
+            window.addEventListener('pagehide', () => {
+                bus?.postMessage({ id: me, bye: true });
+                client.closeConnection().catch(() => {});
+            });
+
+            /* Back from the browser's page cache, which `pagehide` let go of. */
+            window.addEventListener('pageshow', (event) => {
+                if (!event.persisted) return;
+
+                connected = false;
+                wake();
+            });
+
+            say({ ask: true });
+            later();
         },
 
         /** Keep the real channel here, out of anything reactive. */
@@ -682,6 +932,43 @@ export function registerChat(Alpine) {
             const capabilities = channels.get(cid)?.data?.own_capabilities;
 
             return !Array.isArray(capabilities) || capabilities.includes('send-message');
+        },
+
+        /** The same question for reacting, which Stream grants separately. */
+        canReact(cid) {
+            const capabilities = channels.get(cid)?.data?.own_capabilities;
+
+            return !Array.isArray(capabilities) || capabilities.includes('send-reaction');
+        },
+
+        /**
+         * Put an emoji on a message, or take yours off again.
+         *
+         * **Not a message**: nothing is counted unread and nothing makes a
+         * sound, because `reaction.new` is not one of the events that do. The
+         * list is rebuilt from the channel's own state, the one path every
+         * change takes (see `hold()`).
+         */
+        async react(cid, messageId, type) {
+            const channel = this.raw(cid);
+
+            if (!channel || !type) return;
+
+            const mine = (this.messages[cid] ?? [])
+                .find((message) => message.id === messageId)
+                ?.reactions.some((reaction) => reaction.type === type && reaction.mine);
+
+            try {
+                if (mine) {
+                    await channel.deleteReaction(messageId, type);
+                } else {
+                    await channel.sendReaction(messageId, { type });
+                }
+            } catch (error) {
+                console.warn('[chat] reaction not saved', error);
+            }
+
+            this.hold(channel);
         },
 
         listen() {
@@ -1442,6 +1729,18 @@ export function registerChat(Alpine) {
 
         remove(message) {
             if (message.mine) this.$store.chat.remove(this.cid, message.id);
+        },
+
+        /** The few offered on hover, before the full picker. */
+        quick: ['👍', '✅', '❤️', '😂'],
+
+        react(message, type) {
+            this.$store.chat.react(this.cid, message.id, type);
+        },
+
+        /** Every emoji there is, from a button on the message. */
+        pick(event, message) {
+            pickEmoji(event.currentTarget, (emoji) => this.react(message, emoji));
         },
 
         /** The message, with any address in it pressable. See `linkify`. */

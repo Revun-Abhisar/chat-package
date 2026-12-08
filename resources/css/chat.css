@@ -455,6 +455,51 @@
 
 .rc-msg:hover .rc-msg__tools { display: flex; }
 
+/* --------------------------------------------------------- reactions */
+
+.rc-msg__reactTools { display: contents; }
+.rc-quick { font-size: 16px; line-height: 1; }
+
+.rc-reacts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 4px;
+}
+
+.rc-react {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 24px;
+    padding: 0 8px;
+    background: var(--rc-surface);
+    border: 1px solid var(--rc-line);
+    border-radius: 999px;
+    color: var(--rc-text);
+    font: inherit;
+    font-size: var(--rc-text-sm);
+    line-height: 1;
+    cursor: pointer;
+}
+
+.rc-react:hover { background: var(--rc-hover); }
+.rc-react:disabled { cursor: default; }
+.rc-react--mine,
+.rc-react--mine:hover { background: var(--rc-primary-soft); border-color: var(--rc-primary); color: var(--rc-primary); }
+.rc-react__emoji { font-size: 15px; }
+
+/* Over everything chat draws, under nothing a portal must keep in front. */
+.rc-picker { position: fixed; top: 0; left: 0; z-index: 69; visibility: hidden; }
+
+/* Half emoji-mart's own height, so it covers little of the conversation; the
+   emoji scroll inside it, with the wheel as with the scrollbar. */
+.rc-picker em-emoji-picker {
+    height: 220px;
+    min-height: 0;
+    max-height: 50vh;
+}
+
 .rc-msg__tool {
     width: var(--rc-control-sm);
     height: var(--rc-control-sm);

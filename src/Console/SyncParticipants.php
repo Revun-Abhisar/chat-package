@@ -21,7 +21,9 @@ use Revun\Chat\StreamUsers;
  */
 final class SyncParticipants extends Command
 {
-    protected $signature = 'chat:sync {--limit= : Stop after this many, for a first look}';
+    protected $signature = 'chat:sync
+        {--limit= : Stop after this many, for a first look (leavers are not touched)}
+        {--dry-run : Write nobody; say who would be synced and who would be taken out}';
 
     protected $description = 'Sync this portal’s chat people into the shared Stream directory';
 
@@ -34,15 +36,41 @@ final class SyncParticipants extends Command
         }
 
         $limit = (int) ($this->option('limit') ?: 0);
+        $dryRun = (bool) $this->option('dry-run');
         $synced = 0;
+        $keep = [];
 
         foreach ($directory->all() as $person) {
-            $users->sync($person, force: true);
+            $keep[$dryRun ? \Revun\Chat\Identity::forEmail($person->chatEmail()) : $users->sync($person, force: true)] = true;
             $synced++;
 
             if ($limit > 0 && $synced >= $limit) {
                 break;
             }
+        }
+
+        /*
+         * **And the people who have gone.** Only after a complete pass — with
+         * `--limit` the list of who is still here is partial, and everybody
+         * after the cut would read as a leaver.
+         */
+        if ($limit === 0) {
+            $done = $users->prune($keep, $directory, $dryRun);
+
+            foreach (['stepped_back' => 'Taken out of this portal', 'deactivated' => 'Deactivated in Stream (no portal holds them)', 'reactivated' => 'Reactivated in Stream'] as $key => $words) {
+                if ($done[$key] !== []) {
+                    $this->components->twoColumnDetail(
+                        ($dryRun ? 'Would be — ' : '').$words.' ('.count($done[$key]).')',
+                        implode(', ', array_slice($done[$key], 0, 25)).(count($done[$key]) > 25 ? ', …' : ''),
+                    );
+                }
+            }
+        }
+
+        if ($dryRun) {
+            $this->components->info(sprintf('%d people would be synced. Nothing was written.', $synced));
+
+            return self::SUCCESS;
         }
 
         $this->components->info(sprintf(
