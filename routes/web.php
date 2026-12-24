@@ -34,6 +34,7 @@ Route::middleware(config('chat.routes.middleware', ['web', 'auth']))
         Route::post('direct', [ChatController::class, 'direct'])->middleware('throttle:60,1')->name('direct');
         Route::post('channels', [ChatController::class, 'createChannel'])->name('channels.create');
         Route::post('channels/members', [ChatController::class, 'members'])->name('channels.members');
+        Route::post('channels/destroy', [ChatController::class, 'destroyChannel'])->middleware('throttle:20,1')->name('channels.destroy');
 
         /* Which call to join, decided here so two people press one button and
            land in the same conversation rather than two beside each other. */

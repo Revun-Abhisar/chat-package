@@ -21,6 +21,14 @@
                 <x-chat::icon name="search" />
                 <input type="search" x-model="search" placeholder="{{ __('Search') }}">
             </label>
+
+            {{-- Said in words where the portal asks for the group tools: the
+                 + beside *Channels* was the only way in, and it was missed. --}}
+            <template x-if="$store.chat.abilities['group-tools'] && $store.chat.abilities['create-channel']">
+                <button type="button" class="rc-button rc-button--primary rc-rail__new" @click="pick('channel')">
+                    <x-chat::icon name="plus" /> {{ __('New channel') }}
+                </button>
+            </template>
         </div>
 
         <div class="rc-rail__list">
@@ -233,6 +241,15 @@
                         <button type="button" class="rc-button" @click="pick('members')">{{ __('Add people') }}</button>
                     </div>
                 </template>
+
+                {{-- Everybody out and the channel gone, in one act. Its maker's
+                     alone, and only where the portal has
+                     `chat.group_tools` on. --}}
+                <template x-if="current.type === 'team' && $store.chat.abilities['group-tools'] && current.mine">
+                    <div class="rc-details__foot">
+                        <button type="button" class="rc-button rc-button--danger" @click="destroyCurrent()">{{ __('Destroy channel') }}</button>
+                    </div>
+                </template>
             </aside>
         </template>
     </section>
@@ -266,6 +283,61 @@
                     <x-chat::icon name="search" />
                     <input type="text" placeholder="{{ __('Search people by name or email') }}" @input.debounce.300ms="loadPeople($event.target.value)">
                 </label>
+
+                {{-- **Building a group fast** (`chat.group_tools`): whole
+                     teams, everybody the search found, a pasted list, and who
+                     is chosen so far. --}}
+                <template x-if="groupTools">
+                    <div class="rc-quick">
+                        <template x-if="quickSets.length">
+                            <div>
+                                <p class="rc-quick__label">{{ __('Add a whole team') }}</p>
+                                <div class="rc-quick__chips">
+                                    <template x-for="set in quickSets" :key="set.label">
+                                        <button type="button" class="rc-chip" :disabled="set.left === 0" @click="addAll(set.ids)"
+                                                :title="set.left === 0 ? '{{ __('Everybody here is added') }}' : ''">
+                                            <span x-text="set.label"></span>
+                                            <span class="rc-chip__count" x-text="set.left === 0 ? '✓' : '+' + set.left"></span>
+                                        </button>
+                                    </template>
+                                </div>
+                            </div>
+                        </template>
+
+                        <div class="rc-quick__row">
+                            <button type="button" class="rc-link" :disabled="shownLeft === 0" @click="selectAllShown()"
+                                    x-text="'{{ __('Select all shown') }} (' + shownLeft + ')'"></button>
+                            <button type="button" class="rc-link" @click="pasteOpen = ! pasteOpen">{{ __('Paste email addresses') }}</button>
+                        </div>
+
+                        <template x-if="pasteOpen">
+                            <div class="rc-quick__paste">
+                                <textarea rows="3" x-model="pasted" placeholder="{{ __('Paste addresses, one per line or separated by commas') }}"></textarea>
+                                <button type="button" class="rc-button" :disabled="pasted.trim() === ''" @click="addPasted()">{{ __('Add these') }}</button>
+                                <template x-if="pasteNote">
+                                    <p class="rc-note" x-text="pasteNote"></p>
+                                </template>
+                            </div>
+                        </template>
+
+                        <template x-if="chosen.length">
+                            <div>
+                                <p class="rc-quick__label">
+                                    <span x-text="chosen.length + ' {{ __('chosen') }}'"></span>
+                                    <button type="button" class="rc-link" @click="chosen = []">{{ __('Clear') }}</button>
+                                </p>
+                                <div class="rc-quick__chips rc-quick__chips--chosen">
+                                    <template x-for="person in chosenPeople" :key="person.id">
+                                        <button type="button" class="rc-chip rc-chip--chosen" @click="toggle(person.id)" title="{{ __('Take them off') }}">
+                                            <span x-text="person.name"></span>
+                                            <span class="rc-chip__count">×</span>
+                                        </button>
+                                    </template>
+                                </div>
+                            </div>
+                        </template>
+                    </div>
+                </template>
 
                 <div class="rc-people">
                     <template x-for="(group, key) in people" :key="key">

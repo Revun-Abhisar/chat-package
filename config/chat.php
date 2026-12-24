@@ -80,6 +80,16 @@ return [
     'directory_limit' => (int) env('CHAT_DIRECTORY_LIMIT', 1000),
 
     /*
+     * **Quicker group building and a Destroy button**, for a portal that asks
+     * for them (Langford, 24 Dec 2026). On: the people picker offers whole
+     * departments and roles in one press, everybody a search found, and a
+     * pasted list of addresses; and a channel's maker can destroy it —
+     * everybody taken out and the channel deleted, in one act. Off by
+     * default, so a portal that updates the package sees nothing new.
+     */
+    'group_tools' => (bool) env('CHAT_GROUP_TOOLS', false),
+
+    /*
     |--------------------------------------------------------------------------
     | The archive
     |--------------------------------------------------------------------------

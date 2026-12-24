@@ -70,6 +70,7 @@
         'channels' => 'chat.channels.create',
         'direct' => 'chat.direct',
         'members' => 'chat.channels.members',
+        'destroy' => 'chat.channels.destroy',
     ])->filter(fn (string $name) => \Illuminate\Support\Facades\Route::has($name))
         ->map(fn (string $name) => route($name, [], false));
 @endphp

@@ -365,6 +365,58 @@ final class ChatController
     }
 
     /** Who made a channel, as Stream holds it, or null where it will not say. */
+    /**
+     * **Destroy a channel: everybody out, then the channel gone** (Langford,
+     * 24 Dec 2026), so a group made by mistake or finished with is one press
+     * rather than removing forty people one at a time.
+     *
+     * Only where the portal has `chat.group_tools` on, only a channel (a
+     * direct conversation is two people's, not one person's to destroy), and
+     * only by the person who made it — Stream is asked, the browser is not
+     * believed. Members are removed
+     * first so nobody is left holding it if the delete is refused; the delete
+     * is Stream's soft one, so the archive keeps what was said.
+     */
+    public function destroyChannel(Request $request, ParticipantDirectory $directory, Stream $stream): JsonResponse
+    {
+        $person = $directory->current();
+
+        if ($person === null || ! config('chat.group_tools', false)) {
+            return response()->json(['message' => 'Channels cannot be destroyed here.'], 403);
+        }
+
+        $data = $request->validate([
+            'type' => ['required', 'in:team'],
+            'id' => ['required', 'string', 'max:64'],
+        ]);
+
+        $me = Identity::forEmail($person->chatEmail());
+
+        // The maker alone, as with removing anybody: Langford grants
+        // `manage-channels` to every colleague, so that is no answer here.
+        if ($this->makerOf($stream, $data['type'], $data['id']) !== $me) {
+            return response()->json(['message' => 'Only the person who made this channel can destroy it.'], 403);
+        }
+
+        $state = $stream->post("channels/{$data['type']}/{$data['id']}/query", ['state' => true, 'members' => ['limit' => 300]]);
+
+        $members = collect(data_get($state, 'members', []))
+            ->map(fn ($member) => data_get($member, 'user_id') ?? data_get($member, 'user.id'))
+            ->filter(fn ($id) => is_string($id) && $id !== '')
+            ->values()
+            ->all();
+
+        if ($members !== [] && $stream->post("channels/{$data['type']}/{$data['id']}", ['remove_members' => $members]) === null) {
+            return response()->json(['message' => 'Stream would not take the members out.'], 502);
+        }
+
+        if ($stream->delete("channels/{$data['type']}/{$data['id']}") === null) {
+            return response()->json(['message' => 'The members are out, but Stream would not delete the channel.'], 502);
+        }
+
+        return response()->json(['destroyed' => true, 'removed' => count($members)]);
+    }
+
     private function makerOf(Stream $stream, string $type, string $id): ?string
     {
         $answer = $stream->post("channels/{$type}/{$id}/query", ['state' => false]);
@@ -386,6 +438,9 @@ final class ChatController
         foreach (['create-channel', 'manage-channels', 'call', 'read-archive', 'play-recording', 'purge'] as $ability) {
             $abilities[$ability] = $directory->may($ability);
         }
+
+        // A portal's choice rather than a person's: see `chat.group_tools`.
+        $abilities['group-tools'] = (bool) config('chat.group_tools', false);
 
         return response()->json($abilities);
     }

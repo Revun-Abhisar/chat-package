@@ -1851,3 +1851,24 @@ body.rc-locked { overflow: hidden; }
 /* What is left of the header after the name: the buttons sit at the far end
    of it, and pressing it does nothing. */
 .rc-box__gap { flex: 1; }
+
+/*
+ * Building a group fast (`chat.group_tools`): whole teams as chips, everybody
+ * a search found, a pasted list, and who is chosen so far — above the list.
+ */
+.rc-quick { display: flex; flex-direction: column; gap: 10px; }
+.rc-quick__label { display: flex; align-items: center; gap: 10px; margin: 0 0 6px; font-size: var(--rc-text-sm); font-weight: 600; color: var(--rc-muted); }
+.rc-quick__chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.rc-quick__chips--chosen { max-height: 96px; overflow-y: auto; }
+.rc-quick__row { display: flex; flex-wrap: wrap; gap: 16px; }
+.rc-quick__paste { display: flex; flex-direction: column; gap: 6px; }
+.rc-quick__paste textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--rc-line); border-radius: 10px; font: inherit; font-size: var(--rc-text-sm); resize: vertical; }
+.rc-quick__paste .rc-button { align-self: flex-start; }
+.rc-quick button.rc-link { padding: 0; background: none; border: 0; font: inherit; font-size: var(--rc-text-sm); cursor: pointer; }
+.rc-quick button.rc-link:disabled { color: var(--rc-muted); text-decoration: none; cursor: default; }
+.rc-chip:disabled { opacity: .55; cursor: default; }
+.rc-chip__count { color: var(--rc-primary); }
+.rc-chip--chosen { background: var(--rc-primary-soft); border-color: #c9d8ff; color: var(--rc-primary); }
+.rc-button--danger { border-color: var(--rc-danger); color: var(--rc-danger); }
+.rc-button--danger:hover { background: var(--rc-danger); color: #fff; }
+.rc-rail__new { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin-top: 10px; }

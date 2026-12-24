@@ -30,6 +30,7 @@ const ENDPOINTS = {
     channels: '/chat/channels',
     direct: '/chat/direct',
     members: '/chat/channels/members',
+    destroy: '/chat/channels/destroy',
 };
 
 {
@@ -1418,6 +1419,21 @@ export function registerChat(Alpine) {
             this.refresh();
         },
 
+        /** Everybody out and the channel deleted, on the server's say-so. */
+        async destroyChannel(cid) {
+            const channel = this.raw(cid);
+
+            await ask(ENDPOINTS.destroy, {
+                method: 'POST',
+                body: JSON.stringify({ type: channel.type, id: channel.id }),
+            });
+
+            channels.delete(cid);
+            this.closeBox(cid);
+            if (this.active === cid) this.active = null;
+            this.refresh();
+        },
+
         async removeMember(cid, id) {
             const channel = this.raw(cid);
 
@@ -2207,6 +2223,12 @@ export function registerChat(Alpine) {
         folded: { channels: false, direct: false },
         people: {},
         chosen: [],
+        /** Every person the picker has seen, by id, so the chosen tray can
+            still name somebody a later search no longer lists. */
+        seen: {},
+        pasted: '',
+        pasteOpen: false,
+        pasteNote: null,
         form: { name: '', type: 'team' },
         error: null,
         loading: false,
@@ -2249,6 +2271,9 @@ export function registerChat(Alpine) {
             this.picking = mode;
             this.error = null;
             this.chosen = [];
+            this.pasted = '';
+            this.pasteOpen = false;
+            this.pasteNote = null;
             this.form = { name: '', type: mode === 'channel' ? 'team' : 'messaging' };
 
             if (Object.keys(this.people).length === 0) await this.loadPeople();
@@ -2260,6 +2285,10 @@ export function registerChat(Alpine) {
             try {
                 const answer = await this.$store.chat.directory(search);
                 this.people = answer.groups ?? {};
+
+                for (const group of Object.values(this.people)) {
+                    for (const person of group.people ?? []) this.seen[person.id] = person;
+                }
             } finally {
                 this.loading = false;
             }
@@ -2271,6 +2300,111 @@ export function registerChat(Alpine) {
             this.chosen = this.chosen.includes(id)
                 ? this.chosen.filter((chosen) => chosen !== id)
                 : [...this.chosen, id];
+        },
+
+        /* ------------------------------------------ building a group fast
+           (`chat.group_tools`, Langford 24 Dec 2026) */
+
+        get groupTools() {
+            return !!this.$store.chat.abilities['group-tools'] && this.picking !== 'person';
+        },
+
+        /** Everybody the picker is showing now, once each. */
+        get shown() {
+            return Object.values(this.people).flatMap((group) => group.people ?? []);
+        },
+
+        /**
+         * **Whole teams in one press**: every department and role among the
+         * people shown — a client's trainees, a position, a job title — with
+         * how many are still to add. Largest first, a dozen at most.
+         */
+        get quickSets() {
+            const sets = new Map();
+
+            for (const person of this.shown) {
+                for (const label of [person.department, person.title]) {
+                    if (!label || label === 'Candidate') continue;
+                    if (!sets.has(label)) sets.set(label, []);
+                    sets.get(label).push(person.id);
+                }
+            }
+
+            return [...sets.entries()]
+                .map(([label, ids]) => ({
+                    label,
+                    ids,
+                    left: ids.filter((id) => !this.chosen.includes(id) && !this.already(id)).length,
+                }))
+                .filter((set) => set.ids.length > 1)
+                .sort((a, b) => b.ids.length - a.ids.length || a.label.localeCompare(b.label))
+                .slice(0, 12);
+        },
+
+        addAll(ids) {
+            const add = ids.filter((id) => !this.chosen.includes(id) && !this.already(id));
+            this.chosen = [...this.chosen, ...add];
+        },
+
+        /** Everybody the search found, in one press. */
+        get shownLeft() {
+            return this.shown.filter((person) => !this.chosen.includes(person.id) && !this.already(person.id)).length;
+        },
+
+        selectAllShown() {
+            this.addAll(this.shown.map((person) => person.id));
+        },
+
+        /**
+         * **A pasted list of addresses**, from a spreadsheet or an email:
+         * every one that is somebody here is chosen, and the ones that are
+         * not are named rather than dropped without a word.
+         */
+        addPasted() {
+            const byEmail = {};
+            for (const person of Object.values(this.seen)) {
+                if (person.email) byEmail[person.email.toLowerCase()] = person.id;
+            }
+
+            const asked = [...new Set(this.pasted.toLowerCase().match(/[^\s,;<>"'()]+@[^\s,;<>"'()]+/g) ?? [])];
+            const found = asked.filter((email) => byEmail[email]);
+            const missing = asked.filter((email) => !byEmail[email]);
+
+            this.addAll(found.map((email) => byEmail[email]));
+            this.pasteNote = asked.length === 0
+                ? 'No email addresses in that.'
+                : `${found.length} of ${asked.length} added.` + (missing.length ? ` Not found: ${missing.join(', ')}` : '');
+            if (missing.length === 0 && found.length) this.pasted = '';
+        },
+
+        /** Who is chosen, by name, so a mistake can be taken back. */
+        get chosenPeople() {
+            return this.chosen.map((id) => this.seen[id] ?? { id, name: id });
+        },
+
+        /**
+         * **Destroy**: everybody out and the channel gone. Asked by typing its
+         * name, because it cannot be taken back from here.
+         */
+        async destroyCurrent() {
+            const current = this.current;
+            if (!current) return;
+
+            const typed = window.prompt(
+                `Destroy "${current.title}"? All ${current.members} members are removed and the channel is deleted. This cannot be undone.\n\nType the channel name to confirm:`,
+            );
+            if (typed === null) return;
+            if (typed.trim() !== String(current.title).trim()) {
+                window.alert('The name did not match, so nothing was destroyed.');
+                return;
+            }
+
+            try {
+                await this.$store.chat.destroyChannel(current.cid);
+                this.details = false;
+            } catch (error) {
+                window.alert('It could not be destroyed. Only the person who made this channel can destroy it.');
+            }
         },
 
         /** Already in the conversation being added to — offering them again
