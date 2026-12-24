@@ -373,9 +373,8 @@ final class ChatController
      * Only where the portal has `chat.group_tools` on, only a channel (a
      * direct conversation is two people's, not one person's to destroy), and
      * only by the person who made it — Stream is asked, the browser is not
-     * believed. Members are removed
-     * first so nobody is left holding it if the delete is refused; the delete
-     * is Stream's soft one, so the archive keeps what was said.
+     * believed. The delete is Stream's soft one, so the archive keeps what was
+     * said.
      */
     public function destroyChannel(Request $request, ParticipantDirectory $directory, Stream $stream): JsonResponse
     {
@@ -398,23 +397,17 @@ final class ChatController
             return response()->json(['message' => 'Only the person who made this channel can destroy it.'], 403);
         }
 
-        $state = $stream->post("channels/{$data['type']}/{$data['id']}/query", ['state' => true, 'members' => ['limit' => 300]]);
-
-        $members = collect(data_get($state, 'members', []))
-            ->map(fn ($member) => data_get($member, 'user_id') ?? data_get($member, 'user.id'))
-            ->filter(fn ($id) => is_string($id) && $id !== '')
-            ->values()
-            ->all();
-
-        if ($members !== [] && $stream->post("channels/{$data['type']}/{$data['id']}", ['remove_members' => $members]) === null) {
-            return response()->json(['message' => 'Stream would not take the members out.'], 502);
-        }
-
+        /*
+         * Deleted, not emptied first. It used to take everybody out and then
+         * delete — and when the delete was refused, that left a channel with
+         * nobody in it, its maker included, which nobody could see or destroy
+         * again. Deleting it takes it away from every member at once.
+         */
         if ($stream->delete("channels/{$data['type']}/{$data['id']}") === null) {
-            return response()->json(['message' => 'The members are out, but Stream would not delete the channel.'], 502);
+            return response()->json(['message' => 'Stream would not delete the channel, so nothing was changed. Try again in a moment.'], 502);
         }
 
-        return response()->json(['destroyed' => true, 'removed' => count($members)]);
+        return response()->json(['destroyed' => true]);
     }
 
     private function makerOf(Stream $stream, string $type, string $id): ?string

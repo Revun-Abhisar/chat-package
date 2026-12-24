@@ -132,8 +132,14 @@ final class Stream
          * whatever that argument holds — which is how `api_key` went missing
          * from every read while every write worked.
          */
-        $response = in_array($method, ['get', 'delete'], true)
-            ? $this->request()->{$method}($url, $query)
+        /*
+         * And a DELETE's second argument is its **body**, not its query — so
+         * passed the query there, `api_key` went in a body Stream never reads
+         * and every delete was refused with "api_key or app_id not provided"
+         * (24 Dec 2026). Only a GET takes its query that way.
+         */
+        $response = $method === 'get'
+            ? $this->request()->get($url, $query)
             : $this->request()->{$method}($url.'?'.http_build_query($query), $body);
 
         if ($response->failed()) {

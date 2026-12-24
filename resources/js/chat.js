@@ -83,6 +83,21 @@ export function headers() {
     };
 }
 
+/** A POST whose refusal carries the server's own words, for a dialog to show. */
+async function tell(url, payload) {
+    const response = await fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: headers(),
+        body: JSON.stringify(payload),
+    });
+    const body = await response.json().catch(() => ({}));
+
+    if (!response.ok) throw new Error(body.message || 'That did not work. Try again in a moment.');
+
+    return body;
+}
+
 async function ask(url, options = {}) {
     const response = await fetch(url, {
         credentials: 'same-origin',
@@ -1423,10 +1438,7 @@ export function registerChat(Alpine) {
         async destroyChannel(cid) {
             const channel = this.raw(cid);
 
-            await ask(ENDPOINTS.destroy, {
-                method: 'POST',
-                body: JSON.stringify({ type: channel.type, id: channel.id }),
-            });
+            await tell(ENDPOINTS.destroy, { type: channel.type, id: channel.id });
 
             channels.delete(cid);
             this.closeBox(cid);
@@ -1437,10 +1449,7 @@ export function registerChat(Alpine) {
         async removeMember(cid, id) {
             const channel = this.raw(cid);
 
-            await ask(ENDPOINTS.members, {
-                method: 'POST',
-                body: JSON.stringify({ type: channel.type, id: channel.id, remove: [id] }),
-            });
+            await tell(ENDPOINTS.members, { type: channel.type, id: channel.id, remove: [id] });
 
             await channel.watch({ messages: { limit: PAGE } });
             this.hold(channel);
@@ -2383,27 +2392,42 @@ export function registerChat(Alpine) {
         },
 
         /**
-         * **Destroy**: everybody out and the channel gone. Asked by typing its
-         * name, because it cannot be taken back from here.
+         * **Destroy**: the channel deleted, for everybody in it. Confirmed in
+         * the chat's own dialog by typing its name, because it cannot be
+         * taken back from here.
          */
-        async destroyCurrent() {
+        destroying: null,
+        destroyTyped: '',
+        destroyError: null,
+        destroyBusy: false,
+
+        askDestroy() {
             const current = this.current;
             if (!current) return;
 
-            const typed = window.prompt(
-                `Destroy "${current.title}"? All ${current.members} members are removed and the channel is deleted. This cannot be undone.\n\nType the channel name to confirm:`,
-            );
-            if (typed === null) return;
-            if (typed.trim() !== String(current.title).trim()) {
-                window.alert('The name did not match, so nothing was destroyed.');
-                return;
-            }
+            this.destroying = { cid: current.cid, title: String(current.title), members: current.members };
+            this.destroyTyped = '';
+            this.destroyError = null;
+        },
+
+        get destroyMatches() {
+            return !!this.destroying && this.destroyTyped.trim() === this.destroying.title.trim();
+        },
+
+        async destroyConfirmed() {
+            if (!this.destroyMatches || this.destroyBusy) return;
+
+            this.destroyBusy = true;
+            this.destroyError = null;
 
             try {
-                await this.$store.chat.destroyChannel(current.cid);
+                await this.$store.chat.destroyChannel(this.destroying.cid);
+                this.destroying = null;
                 this.details = false;
             } catch (error) {
-                window.alert('It could not be destroyed. Only the person who made this channel can destroy it.');
+                this.destroyError = error.message || 'It could not be destroyed.';
+            } finally {
+                this.destroyBusy = false;
             }
         },
 
@@ -2442,14 +2466,29 @@ export function registerChat(Alpine) {
 
         /** Adding people to the conversation already open. */
         /** Taking somebody out of the open channel, after asking. */
-        async removePerson(person) {
-            if (!window.confirm(`Remove ${person.name} from this channel? They will no longer see it or its messages.`)) return;
+        /** Taking somebody out, asked in the chat's own dialog. */
+        removing: null,
+        removeError: null,
+        removeBusy: false,
+
+        removePerson(person) {
+            this.removing = person;
+            this.removeError = null;
+        },
+
+        async removeConfirmed() {
+            if (!this.removing || this.removeBusy) return;
+
+            this.removeBusy = true;
+            this.removeError = null;
 
             try {
-                await this.$store.chat.removeMember(this.$store.chat.active, person.id);
+                await this.$store.chat.removeMember(this.$store.chat.active, this.removing.id);
+                this.removing = null;
             } catch (error) {
-                /* Said out loud: the details panel has no error line of its own. */
-                window.alert('They could not be removed. Only the person who made this channel can remove people.');
+                this.removeError = error.message;
+            } finally {
+                this.removeBusy = false;
             }
         },
 

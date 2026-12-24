@@ -247,7 +247,7 @@
                      `chat.group_tools` on. --}}
                 <template x-if="current.type === 'team' && $store.chat.abilities['group-tools'] && current.mine">
                     <div class="rc-details__foot">
-                        <button type="button" class="rc-button rc-button--danger" @click="destroyCurrent()">{{ __('Destroy channel') }}</button>
+                        <button type="button" class="rc-button rc-button--danger" @click="askDestroy()">{{ __('Destroy channel') }}</button>
                     </div>
                 </template>
             </aside>
@@ -260,6 +260,70 @@
          is created while the opening click is still travelling up the page, so
          a document-level listener hears that very click and shuts the sheet in
          the same breath it was opened in. --}}
+    {{-- Taking somebody out of a channel. --}}
+    <template x-if="removing">
+        <div class="rc-modal" @keydown.escape.window="removing = null" @click.self="removing = null">
+            <div class="rc-modal__card">
+                <div class="rc-modal__head">
+                    <p class="rc-modal__title">{{ __('Remove from channel') }}</p>
+
+                    <button type="button" class="rc-icon-button" @click="removing = null" title="{{ __('Close') }}">
+                        <x-chat::icon name="close" />
+                    </button>
+                </div>
+
+                <p class="rc-note">
+                    {{ __('Remove') }} <strong x-text="removing.name"></strong> {{ __('from this channel? They will no longer see it or its messages.') }}
+                </p>
+
+                <template x-if="removeError">
+                    <p class="rc-error" style="padding: 0" x-text="removeError"></p>
+                </template>
+
+                <div class="rc-actions">
+                    <button type="button" class="rc-button" @click="removing = null">{{ __('Cancel') }}</button>
+                    <button type="button" class="rc-button rc-button--danger" :disabled="removeBusy" @click="removeConfirmed()"
+                            x-text="removeBusy ? '{{ __('Removing…') }}' : '{{ __('Remove') }}'"></button>
+                </div>
+            </div>
+        </div>
+    </template>
+
+    {{-- Destroy, confirmed by typing the channel's name. --}}
+    <template x-if="destroying">
+        <div class="rc-modal" @keydown.escape.window="destroying = null" @click.self="destroying = null">
+            <div class="rc-modal__card">
+                <div class="rc-modal__head">
+                    <p class="rc-modal__title">{{ __('Destroy channel') }}</p>
+
+                    <button type="button" class="rc-icon-button" @click="destroying = null" title="{{ __('Close') }}">
+                        <x-chat::icon name="close" />
+                    </button>
+                </div>
+
+                <p class="rc-note">
+                    <span x-text="'&quot;' + destroying.title + '&quot; '"></span>{{ __('is deleted for all') }}
+                    <span x-text="destroying.members"></span> {{ __('members. This cannot be undone.') }}
+                </p>
+
+                <div class="rc-field">
+                    <label for="rc-destroy-name">{{ __('Type the channel name to confirm') }}</label>
+                    <input id="rc-destroy-name" type="text" x-model="destroyTyped" autofocus @keydown.enter="destroyConfirmed()">
+                </div>
+
+                <template x-if="destroyError">
+                    <p class="rc-error" style="padding: 0" x-text="destroyError"></p>
+                </template>
+
+                <div class="rc-actions">
+                    <button type="button" class="rc-button" @click="destroying = null">{{ __('Cancel') }}</button>
+                    <button type="button" class="rc-button rc-button--danger" :disabled="! destroyMatches || destroyBusy" @click="destroyConfirmed()"
+                            x-text="destroyBusy ? '{{ __('Destroying…') }}' : '{{ __('Destroy') }}'"></button>
+                </div>
+            </div>
+        </div>
+    </template>
+
     <template x-if="picking">
         <div class="rc-modal" @keydown.escape.window="picking = false" @click.self="picking = false">
             <div class="rc-modal__card">

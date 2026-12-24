@@ -1872,3 +1872,4 @@ body.rc-locked { overflow: hidden; }
 .rc-button--danger { border-color: var(--rc-danger); color: var(--rc-danger); }
 .rc-button--danger:hover { background: var(--rc-danger); color: #fff; }
 .rc-rail__new { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin-top: 10px; }
+.rc-button--danger:disabled { opacity: .5; cursor: default; background: none; color: var(--rc-danger); }
