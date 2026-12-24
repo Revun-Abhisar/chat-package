@@ -341,6 +341,21 @@ export function registerChat(Alpine) {
      */
     noise.unlock();
 
+    /** People as the details list draws them, the caller last. */
+    function peopleOf(users, me, seesMembers) {
+        return users
+            .filter((user) => seesMembers || user.id === me)
+            .map((user) => ({
+                id: user.id,
+                name: user.name || user.id,
+                image: user.image ?? null,
+                email: user.email ?? null,
+                online: !!user.online,
+                you: user.id === me,
+            }))
+            .sort((a, b) => (a.you === b.you ? a.name.localeCompare(b.name) : a.you ? 1 : -1));
+    }
+
     /** A conversation, as the interface needs it: strings, numbers and booleans. */
     function snapshot(channel, me) {
         const members = Object.values(channel.state?.members ?? {})
@@ -384,20 +399,13 @@ export function registerChat(Alpine) {
             name: channel.data?.name ?? null,
             title: channel.data?.name || others.map((user) => user.name || user.id).join(', ') || 'Empty conversation',
             image: channel.data?.image ?? (others.length === 1 ? (others[0].image ?? null) : null),
-            members: members.length,
+            /* Stream sends at most a hundred members with a channel, so the
+               count is its own `member_count` — a group of 145 read as 100. */
+            members: Math.max(channel.data?.member_count ?? 0, members.length),
             /* Who they are, not how many. A channel that says "2 members" and
-               cannot say which two is telling somebody to go and ask. */
-            people: members
-                .filter((user) => seesMembers || user.id === me)
-                .map((user) => ({
-                    id: user.id,
-                    name: user.name || user.id,
-                    image: user.image ?? null,
-                    email: user.email ?? null,
-                    online: !!user.online,
-                    you: user.id === me,
-                }))
-                .sort((a, b) => (a.you === b.you ? a.name.localeCompare(b.name) : a.you ? 1 : -1)),
+               cannot say which two is telling somebody to go and ask. Past a
+               hundred, `loadAllMembers()` fills in the rest. */
+            people: peopleOf(members, me, seesMembers),
             mine,
             seesMembers,
             /* Everybody but the caller: who a call has to ring. */
@@ -535,6 +543,8 @@ export function registerChat(Alpine) {
 
     Alpine.store('chat', {
         ready: false,
+        /** Every member of a big channel, once the details list asked (`loadAllMembers`). */
+        fullMembers: {},
         failed: null,
         me: null,
         abilities: {},
@@ -1149,6 +1159,12 @@ export function registerChat(Alpine) {
                 .map((channel) => {
                     const conversation = snapshot(channel, this.me);
 
+                    const everyone = this.fullMembers[conversation.cid];
+                    if (everyone && conversation.seesMembers) {
+                        conversation.people = peopleOf(everyone, this.me, true);
+                        conversation.members = Math.max(conversation.members, everyone.length);
+                    }
+
                     conversation.unread = this.unreadOf[conversation.cid] ?? 0;
                     conversation.pinned = this.pinnedOf[conversation.cid] ?? conversation.pinned;
 
@@ -1432,6 +1448,29 @@ export function registerChat(Alpine) {
             await channel.watch({ messages: { limit: PAGE } });
             this.hold(channel);
             this.refresh();
+            if (this.fullMembers[cid]) await this.loadAllMembers(cid);
+        },
+
+        /**
+         * **Everybody in a channel, past the hundred Stream sends with it**,
+         * a hundred at a time — for the details list of a big group.
+         */
+        async loadAllMembers(cid) {
+            const channel = this.raw(cid);
+            if (!channel?.queryMembers) return;
+
+            const users = [];
+
+            for (let offset = 0; offset < 2000; offset += 100) {
+                const page = await channel.queryMembers({}, { created_at: 1 }, { limit: 100, offset });
+                const found = (page?.members ?? []).map((member) => member.user).filter(Boolean);
+
+                users.push(...found);
+                if (found.length < 100) break;
+            }
+
+            this.fullMembers = { ...this.fullMembers, [cid]: users };
+            this.refresh();
         },
 
         /** Everybody out and the channel deleted, on the server's say-so. */
@@ -1454,6 +1493,7 @@ export function registerChat(Alpine) {
             await channel.watch({ messages: { limit: PAGE } });
             this.hold(channel);
             this.refresh();
+            if (this.fullMembers[cid]) await this.loadAllMembers(cid);
         },
 
         async directory(search = '') {
@@ -2244,6 +2284,15 @@ export function registerChat(Alpine) {
 
         init() {
             this.$store.chat.connect();
+
+            /* A big group's details list: Stream sent only the first hundred. */
+            this.$watch('details', (on) => {
+                const current = this.current;
+
+                if (on && current?.seesMembers && current.members > 100) {
+                    this.$store.chat.loadAllMembers(current.cid).catch(() => {});
+                }
+            });
 
         },
 
